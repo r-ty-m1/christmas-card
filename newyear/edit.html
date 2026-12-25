@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>編輯羊年賀卡</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Serif+TC:wght@600;900&display=swap">
+<style>
+:root{color-scheme:light}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:#a3060f;color:#2a0a10;font:600 16px/1.5 "Noto Serif TC","PingFang TC","Microsoft JhengHei",serif}
+main{display:grid;min-height:100vh;min-height:100dvh}
+iframe{display:block;width:100%;height:56vh;border:0;background:#eca63d}
+form{background:#fff;padding:24px 20px 40px;display:grid;gap:16px;align-content:start}
+h1{margin:0;font-size:32px;line-height:1.1;font-weight:900;color:#a3060f}
+label{display:grid;gap:4px}
+small{font-size:14px;color:#6d4a50}
+input,textarea{width:100%;font:inherit;font-size:17px;color:inherit;background:#fff;border:1.5px solid #b98a90;border-radius:8px;padding:10px 12px;resize:vertical}
+.tick{display:inline-flex;align-items:center;gap:10px;min-height:44px;cursor:pointer}
+.tick input{width:22px;height:22px;margin:0;accent-color:#05452c}
+input:disabled,textarea:disabled{background:#f3e9ea;color:#6d4a50;opacity:1;-webkit-text-fill-color:#6d4a50}
+button,.go{min-height:48px;padding:0 20px;border-radius:24px;border:1.5px solid #a3060f;background:#fff;color:#a3060f;font:inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;text-decoration:none}
+#make{background:#05452c;border-color:#05452c;color:#fff;font-size:18px}
+:focus-visible{outline:3px solid #d99a35;outline-offset:2px}
+#out{display:grid;gap:10px;background:#fbeed2;border-radius:12px;padding:16px}
+#out[hidden]{display:none}
+.row{display:flex;flex-wrap:wrap;gap:8px}
+#say{margin:0;min-height:1.5em}
+@media(min-width:820px){main{grid-template-columns:minmax(0,1fr) 420px;height:100vh}iframe{height:100%}form{overflow-y:auto;padding:36px 32px}}
+</style>
+</head>
+<body>
+<main>
+<iframe id="view" title="賀卡預覽"></iframe>
+<form id="form" autocomplete="off">
+  <h1>寫一張羊年賀卡</h1>
+  <label for="to"><span>收件人 <small>可留空</small></span><input id="to" placeholder="例如：給 親愛的媽媽"></label>
+  <label for="title"><span>標題 <small>最多 6 個字</small></span><input id="title"></label>
+  <label for="lines"><span>賀詞 <small>最多 2 行，每行 14 個字</small></span><textarea id="lines" rows="2"></textarea></label>
+  <div class="field"><label for="draws"><span>祝福籤 <small>一行一句，最多 12 句，每句 8 個字</small></span><textarea id="draws" rows="7"></textarea></label>
+    <label class="tick" for="preset"><input id="preset" type="checkbox">使用內建的 12 句羊年祝福</label></div>
+  <label for="from"><span>署名</span><input id="from" placeholder="例如：小明 敬上"></label>
+  <button id="make" type="submit">產生專屬連結</button>
+  <div id="out" hidden>
+    <label for="link"><span>專屬連結</span><input id="link" readonly></label>
+    <div class="row"><button id="copy" type="button">複製連結</button><button id="share" type="button">分享</button><a class="go" id="go" target="_blank" rel="noopener">打開看看</a></div>
+  </div>
+  <p id="say" role="status"></p>
+  <small>卡片文字就存在連結裡，拿到連結的人都能看到。已送出的連結不能修改，要改字請重新產生一個。</small>
+</form>
+</main>
+<script src="codec.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id), KEY = 'newyear-card-draft', L = CardLink.limits;
+const PRESET = DRAWS.map(d => d[0]).join('\n');
+let draft = CardLink.decode(location.hash);
+if (!draft) try { draft = JSON.parse(localStorage.getItem(KEY)); } catch { }
+draft = { ...CardLink.blank, ...draft };
+let mine = [].concat(draft.draws).join('\n');   // 自己寫的籤，取消勾選時還原
+$('to').value = draft.to; $('title').value = draft.title; $('from').value = draft.from;
+$('lines').value = [].concat(draft.lines).join('\n'); $('preset').checked = draft.preset ?? !mine;
+const sync = () => { const pre = $('preset').checked; $('draws').disabled = pre; $('draws').value = pre ? PRESET : mine; };
+sync();
+const read = () => ({ to: $('to').value, title: $('title').value, from: $('from').value, lines: $('lines').value.split('\n'), draws: $('preset').checked ? [] : $('draws').value.split('\n') });
+const over = () => {
+  const c = read(), n = s => [...s.trim()].length, ls = c.lines.filter(s => s.trim()), ds = c.draws.filter(s => s.trim());
+  if (n(c.title) > L.title) return `標題超過 ${L.title} 個字`;
+  if (n(c.to) > L.to) return `收件人超過 ${L.to} 個字`;
+  if (n(c.from) > L.from) return `署名超過 ${L.from} 個字`;
+  if (ls.length > L.lines) return `賀詞超過 ${L.lines} 行`;
+  if (ls.some(s => n(s) > L.line)) return `賀詞有一行超過 ${L.line} 個字`;
+  if (ds.length > L.draws) return `祝福籤超過 ${L.draws} 句`;
+  if (ds.some(s => n(s) > L.draw)) return `祝福籤有一句超過 ${L.draw} 個字`;
+  return '';
+};
+// 換預覽圖時把 v 加一，通訊軟體才會重新抓圖
+const url = page => new URL(page, location.href.split(/[?#]/)[0]).href;
+$('view').src = url('index.html') + '?preview' + CardLink.encode(read());
+let wait;
+$('form').addEventListener('input', e => {
+  const id = e.target.id; if (id === 'link') return;
+  if (id === 'draws') mine = e.target.value;
+  if (id === 'preset') { sync(); if (!$('draws').disabled) $('draws').focus(); }
+  const stale = !$('out').hidden; $('out').hidden = true;
+  $('say').textContent = over() || (stale ? '內容改過了，請重新產生連結' : '');
+  clearTimeout(wait); wait = setTimeout(() => {
+    try { localStorage.setItem(KEY, JSON.stringify({ ...read(), draws: mine.split('\n').filter(Boolean), preset: $('preset').checked })); } catch { }
+    $('view').contentWindow.location.replace(url('index.html') + '?preview' + CardLink.encode(read()));
+  }, 450);
+});
+$('form').addEventListener('submit', e => {
+  e.preventDefault(); const bad = over();
+  if (bad) { $('say').textContent = bad + '，請先縮短'; return; }
+  if (!$('draws').value.trim()) { $('say').textContent = '請至少寫一句祝福籤，或勾選使用內建祝福'; $('draws').focus(); return; }
+  $('link').value = $('go').href = url('./') + '?v=1' + CardLink.encode(read());
+  $('out').hidden = false; $('say').textContent = '連結產生好了'; $('share').hidden = !navigator.share;
+  $('out').scrollIntoView({ block: 'nearest' });
+});
+$('copy').onclick = async () => {
+  try { await navigator.clipboard.writeText($('link').value); $('say').textContent = '已複製，貼給對方就可以了'; }
+  catch { $('link').focus(); $('link').select(); $('say').textContent = '請長按上面的連結複製'; }
+};
+$('share').onclick = () => navigator.share({ title: '你收到一張羊年賀卡', url: $('link').value }).catch(() => {});
+}
+</script>
+</body>
+</html>
