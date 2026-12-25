@@ -76,6 +76,7 @@ const over = () => {
   if (ls.some(s => n(s) > L.line)) return `祝福語有一行超過 ${L.line} 個字`;
   return '';
 };
+// 換預覽圖時把 v 加一，通訊軟體才會重新抓圖
 const url = page => new URL(page, location.href.split(/[?#]/)[0]).href;
 $('view').src = url('index.html') + '?preview' + CardLink.encode(read());
 let wait;
@@ -94,7 +95,7 @@ $('form').addEventListener('submit', e => {
   e.preventDefault(); const bad = over();
   if (bad) { $('say').textContent = bad + '，請先縮短'; return; }
   if (!$('lines').value.trim()) { $('say').textContent = '請寫祝福語，或勾選「使用預設祝福語」'; $('lines').focus(); return; }
-  $('link').value = $('go').href = url('./') + CardLink.encode(read());
+  $('link').value = $('go').href = url('./') + '?v=2' + CardLink.encode(read());
   $('out').hidden = false; $('say').textContent = '連結產生好了'; $('share').hidden = !navigator.share;
   $('out').scrollIntoView({ block: 'nearest' });
 });
