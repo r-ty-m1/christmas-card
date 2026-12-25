@@ -1,0 +1,430 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>立體聖誕賀卡</title>
+<meta name="claude:search" content="A 3D pop-up Christmas greeting card in Traditional Chinese. Tap to open the emerald, gold-foil cover: a pleated paper tree, folded houses and origami gold and silver reindeer rise from the page. Drag to tilt the card and make the foil glint, with optional music-box carol. Also: 聖誕卡片, e-card, paper-fold greeting card.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta property="og:title" content="你收到一張立體聖誕賀卡">
+<meta property="og:description" content="點開卡片，看看裡面寫了什麼。">
+<meta property="og:image" content="https://r-ty-m1.github.io/christmas-card/og.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="robots" content="noindex">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Berkshire+Swash&family=Noto+Serif+TC:wght@600;900&display=swap">
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;overflow:hidden}
+body{background:#8d1220 radial-gradient(circle at 50% 38%,#c5283a,#8d1220 62%,#64091a);color:#fff;font:600 16px/1.5 "Noto Serif TC","PingFang TC","Microsoft JhengHei",serif}
+canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none;cursor:grab;outline-offset:-4px}
+canvas:active{cursor:grabbing}
+#wait{position:fixed;inset:0;display:grid;place-content:center;text-align:center;margin:0;padding:24px;font-size:20px;transition:opacity .6s;pointer-events:none}
+#bar{position:fixed;inset:auto 0 0;padding:0 16px 18px;display:flex;flex-wrap:wrap;gap:8px 10px;justify-content:center;pointer-events:none}
+#hint{flex:1 0 100%;margin:0;text-align:center;font-size:14px}
+button{pointer-events:auto;min-height:46px;padding:0 24px;border-radius:23px;border:1.5px solid #ffe2a0;background:#64091a;color:#fff;font:inherit;cursor:pointer}
+#open{background:linear-gradient(100deg,#d99a35,#ffe9ad 45%,#e2a743);color:#3f0610;border-color:#ffefc4}
+button:focus-visible,canvas:focus-visible{outline:3px solid #fff;outline-offset:3px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.preview #hint,.preview #music{display:none}
+</style>
+</head>
+<body>
+<h1 class="sr">聖誕快樂 Merry Christmas</h1>
+<p id="wait">正在摺卡片…</p>
+<canvas id="view" aria-label="立體聖誕卡片，點一下打開或合上，拖曳可以轉動"></canvas>
+<div id="bar">
+  <p id="hint">點一下卡片打開</p>
+  <button id="open" type="button">打開卡片</button>
+  <button id="music" type="button" aria-pressed="false">播放音樂</button>
+</div>
+<p class="sr" id="read"></p>
+
+<script src="codec.js"></script>
+<script src="vendor/three.min.js"></script>
+<script>
+{
+/* 賀卡文字來自連結（見 codec.js），用 edit.html 產生；沒有內容時顯示預設文字 */
+const CARD = CardLink.decode(location.hash) || CardLink.clean(CardLink.blank);
+const PREVIEW = new URLSearchParams(location.search).has('preview');   // 編輯頁的預覽：直接打開
+
+const $ = id => document.getElementById(id);
+document.body.classList.toggle('preview', PREVIEW);
+const calm = matchMedia('(prefers-reduced-motion:reduce)').matches;
+const W = 3, H = 3.6;           // 單頁寬、高
+const { PI, sin, cos, abs, min, max, floor } = Math;
+const lerp = (a, b, t) => a + (b - a) * t;
+let seed = 7; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+
+const boot = () => {
+  const T = THREE, canvas = $('view');
+  const renderer = new T.WebGLRenderer({ canvas, antialias: true, alpha: true });
+  renderer.setPixelRatio(min(devicePixelRatio || 1, 2));
+  renderer.toneMapping = T.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = T.PCFSoftShadowMap;
+  const scene = new T.Scene(), cam = new T.PerspectiveCamera(30, 1, .1, 80);
+
+  /* ── 攝影棚反射環境：燙金的光澤都來自這幾條燈 ── */
+  {
+    const room = new T.Scene();
+    const c = document.createElement('canvas'), g = c.getContext('2d'); c.width = 1024; c.height = 512;
+    g.fillStyle = '#5f5a60'; g.fillRect(0, 0, 1024, 512);
+    for (let i = -6; i < 11; i++) {                     // 斜向光帶：轉動卡片時掃過箔面
+      const x = i * 102.4, k = i % 2 ? 30 : 17, q = g.createLinearGradient(x - k, 0, x + k, k);
+      q.addColorStop(0, '#fff0'); q.addColorStop(.5, i % 3 ? '#fff' : '#ffe9c9'); q.addColorStop(1, '#fff0');
+      g.save(); g.transform(1, 0, .8, 1, 0, 0); g.fillStyle = q; g.fillRect(x - k, 0, k * 2, 512); g.restore();
+    }
+    const m = new T.CanvasTexture(c); m.colorSpace = T.SRGBColorSpace;
+    room.add(new T.Mesh(new T.SphereGeometry(20, 48, 32), new T.MeshBasicMaterial({ map: m, color: new T.Color(3, 3, 3), side: T.BackSide })));
+    const pm = new T.PMREMGenerator(renderer);
+    scene.environment = pm.fromScene(room, .015).texture; pm.dispose();
+  }
+  const sun = new T.DirectionalLight('#fff1da', 1.6);
+  sun.position.set(-3.2, 6.5, 6); sun.target.position.set(0, .8, 1.5);
+  sun.castShadow = true; sun.shadow.mapSize.set(1024, 1024);
+  Object.assign(sun.shadow.camera, { left: -3.4, right: 3.4, top: 3.6, bottom: -3.4, near: 1, far: 16 });
+  sun.shadow.normalBias = .02; sun.shadow.bias = -.0006; sun.shadow.radius = 4;
+  scene.add(sun, sun.target);
+  const glint = new T.PointLight('#fff0cc', 9, 12); scene.add(glint);
+
+  /* 箔面高光帶：依反射角度移動，只作用在金屬部分，紙面不受影響 */
+  const beat = { value: 0 };
+  const shine = m => { m.onBeforeCompile = s => { s.uniforms.beat = beat;
+    s.fragmentShader = 'uniform float beat;\n' + s.fragmentShader.replace('#include <opaque_fragment>', `
+      vec3 ray = reflect(-normalize(vViewPosition), normalize(mix(nonPerturbedNormal, normal, .22)));
+      float q = ray.x * 10. + ray.y * 6. + beat;
+      float band = pow(.5 + .5 * sin(q), 5.) + .45 * pow(.5 + .5 * sin(q * 1.7 + 2.), 14.);
+      outgoingLight = mix(outgoingLight, outgoingLight * (.8 + 1.5 * band) + diffuseColor.rgb * band * .75, metalnessFactor);
+      #include <opaque_fragment>`); }; return m; };
+
+  /* ── 印刷：同一張稿子印三次（顏色／金屬與粗糙度／壓紋） ── */
+  const INK = { gold: ['#ffcf6b', '#0028ff', '#fff'], silver: ['#f1f5fb', '#0026ff', '#fff'] };
+  const printed = (w, h, px, art, opt = {}) => {
+    const maps = [0, 1, 2].map(k => {
+      const c = document.createElement('canvas'), s = k === 2 ? px * .6 : px;
+      c.width = w * s; c.height = h * s;
+      const g = c.getContext('2d'); g.scale(s, s); g.lineJoin = g.lineCap = 'round';
+      const ink = v => { const q = INK[v] ? INK[v][k] : [v, '#00dc00', '#777'][k]; g.fillStyle = g.strokeStyle = q; };
+      seed = 11; art(g, ink);
+      if (k === 2) {               // 紙纖維
+        const d = g.getImageData(0, 0, c.width, c.height);
+        for (let i = 0; i < d.data.length; i += 4) { const n = Math.random() * 10 - 5; d.data[i] += n; d.data[i + 1] += n; d.data[i + 2] += n; }
+        g.putImageData(d, 0, 0);
+      }
+      const t = new T.CanvasTexture(c);
+      if (k === 0) t.colorSpace = T.SRGBColorSpace;
+      t.anisotropy = 8;
+      if (opt.cut) { t.repeat.set(1 / w, 1 / h); t.offset.set(.5, 0); }
+      if (opt.wrap) t.wrapS = T.RepeatWrapping;
+      return t;
+    });
+    return shine(new T.MeshStandardMaterial({ map: maps[0], metalnessMap: maps[1], roughnessMap: maps[1], bumpMap: maps[2], bumpScale: 2.2, metalness: 1, roughness: 1, side: T.DoubleSide, flatShading: !!opt.flat }));
+  };
+  const paper = c => new T.MeshStandardMaterial({ color: c, roughness: .9, side: T.DoubleSide, flatShading: true });
+  const foil = c => shine(new T.MeshStandardMaterial({ color: c, metalness: 1, roughness: .17, side: T.DoubleSide, flatShading: true }));
+  const white = paper('#f6f2ec'), gold = foil('#ffcb62'), silver = foil('#f1f5fb');
+
+  /* 裝飾筆觸 */
+  const star = (g, x, y, r, n = 5, k = .42) => { g.beginPath(); for (let i = 0; i < n * 2; i++) { const a = i * PI / n - PI / 2, q = i % 2 ? r * k : r; g.lineTo(x + cos(a) * q, y + sin(a) * q); } g.closePath(); g.fill(); };
+  const flake = (g, x, y, r, lw = .014) => {
+    g.lineWidth = lw; g.beginPath();
+    for (let i = 0; i < 6; i++) {
+      const a = i * PI / 3, p = (d, o) => [x + cos(a) * d - sin(a) * o, y + sin(a) * d + cos(a) * o];
+      g.moveTo(x, y); g.lineTo(...p(r, 0));
+      for (const [d, l] of [[.45, .22], [.7, .2]]) { g.moveTo(...p(r * (d + l), r * l)); g.lineTo(...p(r * d, 0)); g.lineTo(...p(r * (d + l), -r * l)); }
+    }
+    g.stroke();
+  };
+  const word = (g, s, x, y, size, font, gap = 0, fat = 0) => {
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.save(); g.translate(x, y); g.scale(size / 100, size / 100); g.font = font.replace('$', '100px');
+    const cs = gap ? [...s] : [s];
+    g.lineWidth = fat; cs.forEach((c, i) => { const q = (i - (cs.length - 1) / 2) * (100 + gap); g.fillText(c, q, 0); if (fat) g.strokeText(c, q, 0); }); g.restore();
+  };
+  const ZH = '900 $ "Noto Serif TC","PingFang TC","Microsoft JhengHei",serif', ZM = ZH.replace('900', '600');
+  const EN = '400 $ "Berkshire Swash","Snell Roundhand",cursive';
+  const frame = (g, i, lw) => { g.lineWidth = lw; g.beginPath(); const r = .2, x = W - i, y = H - i;
+    g.moveTo(i + r, i); g.lineTo(x - r, i); g.arc(x, i, r, PI, PI / 2, true); g.lineTo(x, y - r); g.arc(x, y, r, -PI / 2, PI, true);
+    g.lineTo(i + r, y); g.arc(i, y, r, 0, -PI / 2, true); g.lineTo(i, i + r); g.arc(i, i, r, PI / 2, 0, true); g.closePath(); g.stroke(); };
+
+  const coverArt = (g, ink) => {
+    ink('#05452c'); g.fillRect(0, 0, W, H);
+    ink('gold'); frame(g, .13, .028); frame(g, .2, .009);
+    for (const x of [.2, W - .2]) for (const y of [.2, H - .2]) star(g, x, y, .075, 4, .35);
+    // 燙金花紋聖誕樹
+    const cx = W / 2; star(g, cx, .5, .19);
+    for (let i = 0; i < 7; i++) {
+      const y = .86 + i * .235, w = .16 + i * .125;
+      ink('gold'); g.lineWidth = .036; g.beginPath(); g.moveTo(cx - w, y); g.quadraticCurveTo(cx - w * .3, y - .02, cx, y - .17); g.quadraticCurveTo(cx + w * .3, y - .02, cx + w, y); g.stroke();
+      for (const s of [-1, 1]) { g.beginPath(); g.arc(cx + s * w, y - .055, .04, 0, 7); g.fill(); }
+      const n = i + 1; for (let j = 0; j < n; j++) { ink((i + j) % 2 ? 'gold' : 'silver'); const u = n > 1 ? j / (n - 1) * 2 - 1 : 0, x = cx + u * w * .62, q = y + .035 - (1 - abs(u)) * .05; (i + j) % 2 ? star(g, x, q, .05, 4, .3) : (g.beginPath(), g.arc(x, q, .032, 0, 7), g.fill()); }
+    }
+    ink('gold'); g.fillRect(cx - .07, 2.38, .14, .2); g.fillRect(cx - .26, 2.6, .52, .03);
+    ink('silver'); for (const [x, y, r] of [[.58, .72, .2], [2.42, .8, .2], [.82, 1.24, .1], [2.2, 1.3, .1], [.45, 1.55, .13], [2.56, 1.6, .13], [.42, 2.36, .11], [2.6, 2.38, .11]]) flake(g, x, y, r);
+    for (let i = 0; i < 46; i++) { const x = .32 + rnd() * 2.36, y = .32 + rnd() * 2.2; if (abs(x - cx) > .3 + max(0, y - .6) * .56) { g.beginPath(); g.arc(x, y, .007 + rnd() * .012, 0, 7); g.fill(); } }
+    ink('gold'); word(g, 'Merry Christmas', cx, 2.94, .31, EN);
+  };
+
+  const skyArt = (g, ink) => {
+    ink('#123a63'); g.fillRect(0, 0, W, H);
+    ink('#17497a'); g.beginPath(); g.arc(W / 2, 2.5, 1.75, 0, 7); g.fill();
+    ink('#1d5a90'); g.beginPath(); g.arc(W / 2, 2.6, 1.25, 0, 7); g.fill();
+    ink('silver'); g.lineWidth = .016; g.strokeRect(.1, .1, W - .2, H - .1);
+    for (const [x, y, r] of [[.42, 1.32, .15], [2.58, 1.3, .15], [.95, 1.62, .1], [2.08, 1.66, .1], [1.5, 1.34, .12]]) flake(g, x, y, r);
+    for (let i = 0; i < 70; i++) { const x = .2 + rnd() * 2.6, y = .2 + rnd() * 2.1; if (y > 1.12 || y < .3) { i % 5 ? (g.beginPath(), g.arc(x, y, .008 + rnd() * .012, 0, 7), g.fill()) : star(g, x, y, .045, 4, .28); } }
+    ink('gold'); const n = [...CARD.title].length;
+    word(g, CARD.title, W / 2, .66, min(.56, 2.5 / (n * 1.1)), ZH, 8);
+    if (CARD.to) { ink('silver'); word(g, CARD.to, W / 2, 1.09, min(.19, 2.4 / [...CARD.to].length), ZH); }
+  };
+
+  const floorArt = (g, ink) => {
+    ink('#f4f7fb'); g.fillRect(0, 0, W, H);
+    ink('#dbe7f2'); g.beginPath(); g.ellipse(W / 2, 1.5, 1.2, .62, 0, 0, 7); g.fill();
+    ink('silver'); g.lineWidth = .016; g.strokeRect(.1, 0, W - .2, H - .1);
+    for (const [x, y, r] of [[.36, 2.78, .13], [2.64, 2.78, .13], [.36, 3.24, .1], [2.64, 3.24, .1], [.35, 1.9, .13], [2.65, 1.9, .13]]) flake(g, x, y, r);
+    // 躺在地上的字會被透視壓扁，先拉長一點
+    const rows = [...CARD.lines.map(s => [s, .2, 'gold2']), CARD.from && [CARD.from, .16, '#7d0a1c']].filter(Boolean);
+    const gap = min(.33, .99 / rows.length);
+    rows.forEach(([s, z, c], i) => {
+      const y = 2.98 + (i - (rows.length - 1) / 2) * gap;
+      g.save(); g.translate(0, y); g.scale(1, 1.5);
+      ink(c === 'gold2' ? '#7d0a1c' : c); word(g, s, W / 2, 0, min(z, gap * .61, 2 / [...s].length), c === 'gold2' ? ZH : ZM, 0, 4);
+      g.restore();
+    });
+  };
+
+  /* ── 卡片結構 ── */
+  const card = new T.Group(); scene.add(card);
+  const add = (p, geo, mat, x = 0, y = 0, z = 0) => { const m = new T.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = m.receiveShadow = true; p.add(m); return m; };
+  const TH = .035;
+  const base = add(card, new T.BoxGeometry(W, TH, H), [white, white, white, paper('#05452c'), white, white], 0, -TH / 2, H / 2);
+  const reprint = (all = true) => {
+    for (const [mesh, art] of [[floorM, floorArt], [skyM, skyArt], ...(all ? [[coverM, coverArt]] : [])]) {
+      const old = mesh.material; mesh.material = printed(W, H, 340, art);
+      if (old !== white) { for (const k of ['map', 'metalnessMap', 'bumpMap']) old[k].dispose(); old.dispose(); }
+    }
+  };
+  const sheet = new T.PlaneGeometry(W, H);
+  const floorM = add(card, sheet, white, 0, .002, H / 2); floorM.rotation.x = -PI / 2;
+  const wall = new T.Group(); card.add(wall);
+  add(wall, new T.BoxGeometry(W, H, TH), white, 0, H / 2, -TH / 2);
+  const skyM = add(wall, sheet, white, 0, H / 2, .002);
+  const coverM = add(wall, sheet, white, 0, H / 2, -TH - .002); coverM.rotation.x = PI;
+  reprint();
+
+  /* 立體機構：全部是平行四邊形連桿。做成「攤平時的樣子」，
+     再用一個剪力矩陣跟著卡片角度摺疊，合上時自然壓成一張紙。 */
+  const pop = new T.Group(); pop.matrixAutoUpdate = false; card.add(pop);
+
+  const wave = (fn, w) => Array.from({ length: 161 }, (_, i) => { const x = -w / 2 + w * i / 160; return [x, fn(x)]; });
+  const pines = (w, foot, list) => {                   // 一排相連的鋸齒松樹
+    const o = [[-w / 2, foot]];
+    for (const [c, q, h] of list) {
+      const L = [], y = k => foot + (h - foot) * k;
+      for (let k = 0; k < 4; k++) L.push([q * (1 - k * .2), y(.1 + k * .2)], [q * (.5 - k * .1), y(.14 + (k + 1) * .2 - .0)]);
+      L[7] = [0, h];
+      o.push([c - q * .3, foot], [c - q * .3, y(.1)], ...L.map(([x, y]) => [c - x, y]), ...L.slice(0, 7).reverse().map(([x, y]) => [c + x, y]), [c + q * .3, y(.1)], [c + q * .3, foot]);
+    }
+    return [...o, [w / 2, foot]];
+  };
+  const cut = (pts, w, h, z, art, x0 = 0) => {          // 沿著輪廓剪下的一層紙
+    const s = new T.Shape();
+    s.moveTo(-w / 2, 0); pts.forEach(p => s.lineTo(...p)); s.lineTo(w / 2, 0);
+    const m = printed(w, h, 300, (g, ink) => {
+      art(g, ink);
+      g.lineWidth = .03; g.beginPath(); pts.forEach(([x, y]) => g.lineTo(x + w / 2, h - y)); ink('silver'); g.stroke();
+    }, { cut: true });
+    return add(pop, new T.ExtrudeGeometry(s, { depth: .022, bevelEnabled: false }), [m, white], x0, 0, z);
+  };
+  cut(pines(2.84, .3, [[-1.2, .2, 1.4], [-.8, .2, 1.75], [-.4, .19, 1.5], [0, .2, 1.8], [.4, .19, 1.5], [.8, .2, 1.8], [1.2, .2, 1.4]]), 2.84, 1.9, .4, (g, ink) => {
+    ink('#4f8fb0'); g.fillRect(0, 0, 3, 2); ink('silver'); for (let i = 0; i < 90; i++) { g.beginPath(); g.arc(rnd() * 2.84, rnd() * 1.9, .01, 0, 7); g.fill(); }
+  });
+  cut(pines(2.84, .3, [[-1.16, .24, 1.15], [-.64, .25, 1.3], [.64, .25, 1.32], [1.16, .24, 1.15]]), 2.84, 1.5, .72, (g, ink) => {
+    ink('#12605c'); g.fillRect(0, 0, 3, 2); ink('silver'); for (let i = 0; i < 40; i++) star(g, rnd() * 2.84, rnd() * 1.5, .028, 4, .3);
+  });
+  cut(wave(x => .15 + .06 * sin(x * 4.2 + 1) + .05 * cos(x * 7), 2.88), 2.88, .4, 2.42, (g, ink) => {
+    ink('#fbfcff'); g.fillRect(0, 0, 3, 1); ink('silver'); for (let i = 0; i < 13; i++) flake(g, .12 + i * .22, .3 + (i % 2) * .04, .05, .009);
+  });
+
+  /* 紙房子 */
+  const house = (x, z, w, h, r, color, dir) => {
+    const s = new T.Shape(); s.moveTo(-w / 2, 0); s.lineTo(-w / 2, h); s.lineTo(0, h + r); s.lineTo(w / 2, h); s.lineTo(w / 2, 0);
+    const front = printed(w, h + r, 460, (g, ink) => {
+      const b = h + r, c = w / 2; ink(color); g.fillRect(0, 0, w, b);
+      ink('gold');
+      const win = (x, y, q) => { g.fillRect(x - q / 2, y - q / 2, q, q); ink(color); g.fillRect(x - .008, y - q / 2, .016, q); g.fillRect(x - q / 2, y - .008, q, .016); ink('gold'); };
+      win(c - w * .27, b - h * .55, .14); win(c + w * .27, b - h * .55, .14);
+      g.beginPath(); g.arc(c, b - h - r * .3, .06, 0, 7); g.fill();
+      ink('#fff'); g.beginPath(); g.roundRect ? g.roundRect(c - .085, b - .27, .17, .28, [.085, .085, 0, 0]) : g.rect(c - .085, b - .27, .17, .28); g.fill();
+      ink('#17604a'); g.beginPath(); g.arc(c, b - .16, .045, 0, 7); g.fill(); ink('gold'); star(g, c, b - .16, .025);
+    }, { cut: true });
+    const d = .42; add(pop, new T.ExtrudeGeometry(s, { depth: d, bevelEnabled: false }), [front, paper(color)], x, 0, z - d);
+    const k = r / (w / 2), o = .09, t = .055, q = new T.Shape(), e = w / 2 + o;
+    q.moveTo(-e, h - o * k); q.lineTo(0, h + r); q.lineTo(e, h - o * k); q.lineTo(e, h - o * k + t); q.lineTo(0, h + r + t * 1.25); q.lineTo(-e, h - o * k + t); q.closePath();
+    add(pop, new T.ExtrudeGeometry(q, { depth: d + .1, bevelEnabled: false }), [silver, white], x, .002, z - d - .04);
+    const ch = add(pop, new T.BoxGeometry(.1, .28, .1), paper('#fff'), x + dir * w * .26, h + r * .72, z - d * .55);
+    add(pop, new T.BoxGeometry(.13, .035, .13), silver, ch.position.x, ch.position.y + .15, ch.position.z);
+  };
+  house(-1.02, 1.42, .66, .46, .34, '#a81430', -1);
+  house(1.04, 1.36, .6, .56, .32, '#c2391c', 1);
+
+  /* 風琴摺聖誕樹 */
+  const treeMat = c => printed(1, .5, 512, (g, ink) => {
+    ink(c); g.fillRect(0, 0, 1, .5); ink('gold'); g.fillRect(0, .43, 1, .07);
+    for (let i = 0; i < 8; i++) { ink(i % 2 ? 'gold' : 'silver'); g.beginPath(); g.arc((i + .5) / 8, .3, .018, 0, 7); g.fill(); }
+  }, { flat: true, wrap: true });
+  const tier = (mat, x, y, z, r, rt, h, n) => {
+    const P = [], U = [], A = PI * 1.16, at = (i, top) => {
+      const a = -A / 2 + A * i / (n * 2), v = i % 2, R = top ? rt * (v ? .7 : 1) : r * (v ? .8 : 1);
+      return [sin(a) * R, top ? h : v ? .035 : 0, cos(a) * R * .78];
+    };
+    for (let i = 0; i < n * 2; i++) {
+      const a = at(i), b = at(i + 1), c = at(i + 1, 1), d = at(i, 1), u = i / 8, w = (i + 1) / 8;
+      P.push(...a, ...b, ...c, ...a, ...c, ...d); U.push(u, 0, w, 0, w, 1, u, 0, w, 1, u, 1);
+    }
+    const g = new T.BufferGeometry(); g.setAttribute('position', new T.Float32BufferAttribute(P, 3)); g.setAttribute('uv', new T.Float32BufferAttribute(U, 2)); g.computeVertexNormals();
+    add(pop, g, mat, x, y, z);
+  };
+  const foldStar = (x, y, z, r, mat) => {
+    const P = []; for (let i = 0; i < 10; i++) { const q = j => { const a = j * PI / 5 + PI / 2, k = j % 2 ? r * .42 : r; return [cos(a) * k, sin(a) * k, 0]; };
+      P.push(0, 0, r * .42, ...q(i), ...q(i + 1), 0, 0, -r * .42, ...q(i + 1), ...q(i)); }
+    const g = new T.BufferGeometry(); g.setAttribute('position', new T.Float32BufferAttribute(P, 3)); g.computeVertexNormals(); return add(pop, g, mat, x, y, z);
+  };
+  const g1 = treeMat('#075c38'), g2 = treeMat('#0e7547');
+  tier(paper('#7a4326'), 0, 0, 1.42, .13, .11, .32, 6);
+  [[.2, .76, .3, .56], [.56, .63, .22, .5], [.89, .49, .15, .45], [1.19, .35, .03, .44]].forEach(([y, r, t, h], i) => tier(i % 2 ? g2 : g1, 0, y, 1.42, r, t, h, 13 - i));
+  foldStar(0, 1.76, 1.42, .2, gold);
+  for (const [x, z, k] of [[-1.24, 1.86, 1], [1.24, 1.84, .92], [-.62, 1.98, .62], [.64, 1.98, .7]]) {
+    [[.04, .24, .1, .3], [.24, .18, .05, .27], [.42, .12, .01, .26]].forEach(([y, r, t, h], i) => tier(i % 2 ? g1 : g2, x, y * k, z, r * k, t * k, h * k, 8));
+    foldStar(x, .71 * k, z, .06, silver);
+  }
+
+  /* 摺紙馴鹿：每個三角面都是一個摺面 */
+  const deer = (x, z, s, flip, mat) => {
+    const P = [], tri = (...v) => v.forEach(([a, b, c = 0]) => P.push((a - .5) * s * flip, b * s, c * s));
+    const fan = (m, ...v) => v.forEach((p, i) => tri(m, p, v[(i + 1) % v.length]));
+    const A = [.62, .62], B = [.15, .6], C = [.08, .48], G = [.72, .5], Hh = [.74, .86], I = [.82, .76];
+    fan([.4, .5, .12], A, B, C, [.2, .36], [.45, .33], [.66, .38], G);
+    fan([.72, .68, .09], A, Hh, I, G);
+    fan([.84, .85, .08], Hh, [.8, .93], [1, .79], [.97, .75], I);
+    tri([.75, .88], [.6, .96, .06], [.72, .82]); tri(B, [.02, .62, .05], C);
+    const leg = (a, b, c) => { const m = [(a[0] + b[0]) / 2, a[1], .06]; tri(a, m, c); tri(m, b, c); };
+    leg([.6, .42], [.71, .45], [.67, 0]); leg([.48, .37], [.6, .39], [.53, .04]);
+    leg([.08, .5], [.27, .37], [.13, .2]); leg([.09, .25], [.18, .25], [.15, 0]); leg([.21, .38], [.34, .36], [.28, .04]);
+    const twig = ([a, b], [c, d], w) => { const l = Math.hypot(c - a, d - b), n = [-(d - b) / l * w, (c - a) / l * w]; tri([a + n[0], b + n[1]], [a, b, .03], [c, d]); tri([a, b, .03], [a - n[0], b - n[1]], [c, d]); };
+    [[[.78, .9], [.7, 1.12]], [[.71, 1.06], [.8, 1.32]], [[.72, 1.05], [.56, 1.2]], [[.74, 1], [.84, 1.13]], [[.8, .91], [.94, 1.08]], [[.92, 1.03], [.93, 1.3]], [[.91, 1.04], [1.08, 1.17]]].forEach(([a, b]) => twig(a, b, .024));
+    const g = new T.BufferGeometry(); g.setAttribute('position', new T.Float32BufferAttribute(P, 3)); g.computeVertexNormals(); add(pop, g, mat, x, .06, z);
+  };
+  deer(-.86, 2.3, .66, 1, gold); deer(.88, 2.3, .6, -1, silver);
+
+  /* 連桿紙條 */
+  for (const [x, y, z, w] of [[-.5, .2, .72, .2], [.5, .2, .72, .2], [0, .2, 1.42, .16], [-1.02, .24, 1, .24], [1.04, .24, .95, .24]]) add(pop, new T.BoxGeometry(w, .012, z), paper('#cfe0ec'), x, y, z / 2);
+
+  const ground = new T.Mesh(new T.PlaneGeometry(14, 14), new T.ShadowMaterial({ color: '#3a0410', opacity: .5 }));
+  ground.rotation.x = -PI / 2; ground.position.y = -TH - .01; ground.receiveShadow = true; card.add(ground);
+
+  /* 飄落的金銀箔片 */
+  const N = calm ? 0 : 70, bits = [];
+  const bitG = new T.CircleGeometry(.026, 6), fall = [gold, silver].map(m => { const q = new T.InstancedMesh(bitG, m, max(1, N / 2)); q.count = N / 2; q.frustumCulled = false; card.add(q); return q; });
+  for (let i = 0; i < N; i++) bits.push({ x: rnd() * 3.6 - 1.8, y: rnd() * 4, z: rnd() * 3.2 + .15, v: .16 + rnd() * .22, a: rnd() * 6, s: .5 + rnd() * .8 });
+  const dummy = new T.Object3D();
+
+  /* ── 互動 ── */
+  let opened = PREVIEW, ang = +opened, vel = 0, view = ang, yaw = 0, pitch = 0, tx = 0, ty = 0, gx = 0, gy = 0, drag = null;
+  const label = () => { $('open').textContent = opened ? '合上卡片' : '打開卡片'; $('hint').textContent = opened ? '拖曳卡片，看燙金閃光' : '點一下卡片打開'; $('read').textContent = opened ? [CARD.to, CARD.title, ...CARD.lines, CARD.from].filter(Boolean).join('，') : ''; };
+  const gyro = e => { if (e.gamma == null) return; if (opened && gyro.b == null) $('hint').textContent = '傾斜手機或拖曳卡片，看燙金閃光'; gyro.b ??= e.beta; gyro.b = lerp(gyro.b, e.beta, .01); gx = max(-1, min(1, e.gamma / 35)); gy = max(-1, min(1, (e.beta - gyro.b) / 35)); };
+  let asked = calm || PREVIEW;
+  const toggle = () => {
+    opened = !opened; tx = ty = 0; label();
+    if (!asked) { asked = true; const D = window.DeviceOrientationEvent, on = () => addEventListener('deviceorientation', gyro);
+      try { D && D.requestPermission ? D.requestPermission().then(r => r === 'granted' && on()).catch(() => {}) : D && on(); } catch { } }
+  };
+  $('open').onclick = toggle;
+  canvas.addEventListener('pointerdown', e => { drag = { x: e.clientX, y: e.clientY, tx, ty, far: 0 }; try { canvas.setPointerCapture(e.pointerId); } catch { } });
+  canvas.addEventListener('pointermove', e => { if (!drag) return; const dx = e.clientX - drag.x, dy = e.clientY - drag.y; drag.far = max(drag.far, abs(dx) + abs(dy));
+    tx = max(-.75, min(.75, drag.tx + dx * .005)); ty = max(-.28, min(.42, drag.ty + dy * .004)); });
+  canvas.addEventListener('pointerup', () => { if (drag && drag.far < 9) toggle(); drag = null; });
+  canvas.addEventListener('pointercancel', () => drag = null);
+
+  /* ── 取景：不管手機或桌機，卡片都剛好放滿 ── */
+  let vw = 0, vh = 0; const v = new T.Vector3(), dir = new T.Vector3(), tgt = new T.Vector3();
+  const shoot = p => {
+    const w = innerWidth, h = innerHeight;
+    if (w !== vw || h !== vh) { vw = w; vh = h; renderer.setSize(w, h, false); cam.aspect = w / h; }
+    const el = lerp(1.12, .62, p), top = 14, foot = 112, box = [];
+    dir.set(0, sin(el), cos(el)); tgt.set(0, lerp(0, 1.3, p), 1.7);
+    for (const x of [-1.62, 1.62]) box.push([x, 0, lerp(0, -.1, p)], [x, 0, H + .08], [x, lerp(0, H, p), lerp(0, -.3, p)]);
+    card.updateMatrixWorld(); box.forEach((q, i) => box[i] = card.localToWorld(new T.Vector3(...q)));
+    cam.clearViewOffset(); let lo = 4, hi = 40, a, b;
+    for (let i = 0; i < 18; i++) {
+      const d = (lo + hi) / 2; cam.position.copy(tgt).addScaledVector(dir, d); cam.lookAt(tgt); cam.updateMatrixWorld();
+      a = 9; b = -9; let m = 0; for (const q of box) { v.copy(q).project(cam); m = max(m, abs(v.x)); a = min(a, v.y); b = max(b, v.y); }
+      (m > .97 || (b - a) / 2 > (h - top - foot) / h) ? lo = d : hi = d;
+    }
+    cam.setViewOffset(w, h, 0, -(a + b) / 2 * h / 2 + (foot - top) / 2, w, h);
+  };
+
+  const M = new T.Matrix4(); let last = performance.now(), t = 0;
+  const step = now => {
+    const dt = min(.033, (now - last) / 1000); last = now; t += dt;
+    const goal = opened ? 1 : 0;
+    if (calm) { ang = view = goal; }
+    else {
+      for (let i = 0; i < 2; i++) { const k = opened ? 13 : 16; vel += ((goal - ang) * k - vel * (opened ? 4.6 : 7.4)) * dt / 2; ang += vel * dt / 2; }
+      if (ang < 0) { ang = 0; vel = 0; }
+      view += (goal - view) * (1 - Math.exp(-dt * 2.6));
+    }
+    const th = lerp(PI / 2 - .035, -.07, ang);     // 直立頁相對垂直面的傾角
+    wall.rotation.x = th; wall.position.y = .012;
+    M.makeBasis(v.set(1, 0, 0), dir.set(0, cos(th), sin(th)), tgt.set(0, 0, 1)); pop.matrix.copy(M); pop.matrix.setPosition(0, .004, 0); pop.matrixWorldNeedsUpdate = true;
+    pop.visible = ang > .004;
+    const sway = calm || drag ? 0 : 1, e = 1 - Math.exp(-dt * 7);
+    yaw += (tx + gx * .4 + sway * sin(t * .55) * .13 - yaw) * e; pitch += (ty + gy * .22 + sway * sin(t * .4 + 1) * .035 - pitch) * e;
+    card.position.set(0, 0, 1.6); card.rotation.set(pitch, yaw, 0); card.translateZ(-1.6);
+    glint.position.set(sin(t * .8) * 2.6, 2.6 + sin(t * .5), 4.4);
+    beat.value = calm ? 1.2 : t * .55;
+    const show = max(0, min(1, ang * 3 - 2));
+    bits.forEach((b, i) => {
+      b.y -= b.v * dt; if (b.y < .02) b.y = 4;
+      dummy.position.set(b.x + sin(t * .7 + b.a) * .12, b.y, b.z); dummy.rotation.set(t * 1.3 + b.a, t * .9 + b.a * 2, 0); dummy.scale.setScalar(b.s * show + 1e-5); dummy.updateMatrix();
+      fall[i % 2].setMatrixAt(i >> 1, dummy.matrix);
+    });
+    fall.forEach(f => { f.visible = N > 0 && show > 0; f.instanceMatrix.needsUpdate = true; });
+    shoot(view); renderer.render(scene, cam); requestAnimationFrame(step);
+  };
+  label(); $('wait').style.opacity = 0; requestAnimationFrame(step);
+  return all => { reprint(all); label(); };
+};
+
+/* ── 音樂盒：平安夜 ── */
+{
+  const F = { G4: 392, A4: 440, B4: 493.88, C5: 523.25, D5: 587.33, E5: 659.25, F5: 698.46, G5: 783.99, E4: 329.63, F4: 349.23, D4: 293.66, C4: 261.63 };
+  const S = 'G4 3,A4 1,G4 2,E4 6,G4 3,A4 1,G4 2,E4 6,D5 4,D5 2,B4 6,C5 4,C5 2,G4 6,A4 4,A4 2,C5 3,B4 1,A4 2,G4 3,A4 1,G4 2,E4 6,A4 4,A4 2,C5 3,B4 1,A4 2,G4 3,A4 1,G4 2,E4 6,D5 4,D5 2,F5 3,D5 1,B4 2,C5 6,E5 6,C5 2,G4 2,E4 2,G4 3,F4 1,D4 2,C4 10'.split(',').map(n => n.split(' '));
+  let ac, timer, i = 0, next = 0;
+  const ping = (f, at, g) => [[1, 1], [3, .22], [5.4, .08]].forEach(([k, a]) => { const o = ac.createOscillator(), q = ac.createGain(); o.frequency.value = f * k; q.gain.setValueAtTime(g * a, at); q.gain.exponentialRampToValueAtTime(1e-4, at + 2.2 / k); o.connect(q).connect(ac.destination); o.start(at); o.stop(at + 2.3); });
+  const pump = () => { while (next < ac.currentTime + .6) { const [n, l] = S[i]; ping(F[n] * 2, next, .13); if (l > 3) ping(F[n] / 2 * 2, next + .02, .05); next += l * .27; i = (i + 1) % S.length; } };
+  $('music').onclick = async () => {
+    const on = !timer;
+    if (on) { try { ac ??= new (window.AudioContext || webkitAudioContext)(); timer = setInterval(pump, 200); await ac.resume(); next = max(next, ac.currentTime + .05); pump(); } catch { clearInterval(timer); timer = 0; return; } }
+    else { clearInterval(timer); timer = 0; ac.suspend(); }
+    $('music').textContent = on ? '停止音樂' : '播放音樂'; $('music').setAttribute('aria-pressed', on);
+  };
+}
+
+/* 等字型（最多 2.5 秒）再印刷；晚到的話重印一次 */
+const loadFonts = () => { const g = CARD.to + CARD.title + CARD.lines.join('') + CARD.from;
+  return Promise.all([document.fonts.load('900 40px "Noto Serif TC"', g), document.fonts.load('600 40px "Noto Serif TC"', g), document.fonts.load('40px "Berkshire Swash"', 'Merry Christmas')]).catch(() => {}); };
+let ready = false; const fonts = loadFonts().then(() => ready = true);
+let print = null;
+addEventListener('hashchange', () => { const c = CardLink.decode(location.hash); if (!c) return; Object.assign(CARD, c); if (print) { print(false); loadFonts().then(() => print(false)); } });
+Promise.race([fonts, new Promise(r => setTimeout(r, 2500))]).then(() => {
+  const late = !ready;
+  try { print = boot(); if (late) fonts.then(() => print()); }
+  catch (e) { console.error(e); $('wait').textContent = `${CARD.title}！${CARD.lines.join('，')}。（這個瀏覽器無法顯示 3D 卡片，請換 Safari 或 Chrome 開啟）`; $('bar').hidden = true; $('bar').style.display = 'none'; }
+});
+}
+</script>
+</body>
+</html>
