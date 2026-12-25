@@ -56,6 +56,7 @@ const { PI, sin, cos, abs, min, max, floor } = Math;
 const lerp = (a, b, t) => a + (b - a) * t;
 let seed = 7; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647;
 
+let music = () => {}, played = false;
 const boot = () => {
   const T = THREE, canvas = $('view');
   const renderer = new T.WebGLRenderer({ canvas, antialias: true, alpha: true });
@@ -338,6 +339,7 @@ const boot = () => {
   let asked = calm || PREVIEW;
   const toggle = () => {
     opened = !opened; tx = ty = 0; label();
+    if (opened && !played) { played = true; music(true); }          // 第一次打開時開始播放
     if (!asked) { asked = true; const D = window.DeviceOrientationEvent, on = () => addEventListener('deviceorientation', gyro);
       try { D && D.requestPermission ? D.requestPermission().then(r => r === 'granted' && on()).catch(() => {}) : D && on(); } catch { } }
   };
@@ -345,7 +347,9 @@ const boot = () => {
   canvas.addEventListener('pointerdown', e => { drag = { x: e.clientX, y: e.clientY, tx, ty, far: 0 }; try { canvas.setPointerCapture(e.pointerId); } catch { } });
   canvas.addEventListener('pointermove', e => { if (!drag) return; const dx = e.clientX - drag.x, dy = e.clientY - drag.y; drag.far = max(drag.far, abs(dx) + abs(dy));
     tx = max(-.75, min(.75, drag.tx + dx * .005)); ty = max(-.28, min(.42, drag.ty + dy * .004)); });
-  canvas.addEventListener('pointerup', () => { if (drag && drag.far < 9) toggle(); drag = null; });
+  let still = false;
+  canvas.addEventListener('pointerup', () => { still = !!drag && drag.far < 9; drag = null; });
+  canvas.addEventListener('click', () => { if (still) toggle(); still = false; });   // iPhone 只在 click 裡允許播放聲音
   canvas.addEventListener('pointercancel', () => drag = null);
 
   /* ── 取景：不管手機或桌機，卡片都剛好放滿 ── */
@@ -402,15 +406,32 @@ const boot = () => {
 {
   const F = { G4: 392, A4: 440, B4: 493.88, C5: 523.25, D5: 587.33, E5: 659.25, F5: 698.46, G5: 783.99, E4: 329.63, F4: 349.23, D4: 293.66, C4: 261.63 };
   const S = 'G4 3,A4 1,G4 2,E4 6,G4 3,A4 1,G4 2,E4 6,D5 4,D5 2,B4 6,C5 4,C5 2,G4 6,A4 4,A4 2,C5 3,B4 1,A4 2,G4 3,A4 1,G4 2,E4 6,A4 4,A4 2,C5 3,B4 1,A4 2,G4 3,A4 1,G4 2,E4 6,D5 4,D5 2,F5 3,D5 1,B4 2,C5 6,E5 6,C5 2,G4 2,E4 2,G4 3,F4 1,D4 2,C4 10'.split(',').map(n => n.split(' '));
-  let ac, timer, i = 0, next = 0;
-  const ping = (f, at, g) => [[1, 1], [3, .22], [5.4, .08]].forEach(([k, a]) => { const o = ac.createOscillator(), q = ac.createGain(); o.frequency.value = f * k; q.gain.setValueAtTime(g * a, at); q.gain.exponentialRampToValueAtTime(1e-4, at + 2.2 / k); o.connect(q).connect(ac.destination); o.start(at); o.stop(at + 2.3); });
-  const pump = () => { while (next < ac.currentTime + .6) { const [n, l] = S[i]; ping(F[n] * 2, next, .13); if (l > 3) ping(F[n] / 2 * 2, next + .02, .05); next += l * .27; i = (i + 1) % S.length; } };
-  $('music').onclick = async () => {
-    const on = !timer;
-    if (on) { try { ac ??= new (window.AudioContext || webkitAudioContext)(); timer = setInterval(pump, 200); await ac.resume(); next = max(next, ac.currentTime + .05); pump(); } catch { clearInterval(timer); timer = 0; return; } }
-    else { clearInterval(timer); timer = 0; ac.suspend(); }
-    $('music').textContent = on ? '停止音樂' : '播放音樂'; $('music').setAttribute('aria-pressed', on);
+  // 先合成 WAV 再交給 <audio> 播放：iPhone 開靜音模式時 Web Audio 會沒聲音，<audio> 不會
+  const BEAT = .27, RATE = 44100, player = new Audio(); player.loop = true;
+  const render = async () => {
+    const len = S.reduce((n, [, l]) => n + +l, 0) * BEAT + 1.5, C = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    const ac = new C(1, Math.ceil(len * RATE), RATE);
+    const ping = (f, at, g) => [[1, 1], [3, .22], [5.4, .08]].forEach(([k, a]) => { const o = ac.createOscillator(), q = ac.createGain(); o.frequency.value = f * k; q.gain.setValueAtTime(g * a, at); q.gain.exponentialRampToValueAtTime(1e-4, at + 2.2 / k); o.connect(q); q.connect(ac.destination); o.start(at); o.stop(at + 2.3); });
+    let at = .05; for (const [n, l] of S) { ping(F[n] * 2, at, 1); if (l > 3) ping(F[n], at + .02, .5); at += l * BEAT; }
+    const buf = await new Promise((ok, no) => { ac.oncomplete = e => ok(e.renderedBuffer); const q = ac.startRendering(); if (q) q.catch(no); });
+    const d = buf.getChannelData(0), v = new DataView(new ArrayBuffer(44 + d.length * 2));
+    let top = .01; for (const x of d) if (abs(x) > top) top = abs(x);
+    const str = (o, t) => [...t].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+    str(0, 'RIFF'); v.setUint32(4, 36 + d.length * 2, true); str(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, RATE, true); v.setUint32(28, RATE * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, 'data'); v.setUint32(40, d.length * 2, true);
+    for (let i = 0; i < d.length; i++) v.setInt16(44 + i * 2, d[i] / top * 26000, true);
+    player.src = URL.createObjectURL(new Blob([v], { type: 'audio/wav' }));
   };
+  const made = PREVIEW ? null : render().catch(e => console.error(e));
+  const show = on => { $('music').textContent = on ? '停止音樂' : '播放音樂'; $('music').setAttribute('aria-pressed', on); };
+  let want = false;
+  music = async on => {
+    if (PREVIEW) return; want = on; show(on);
+    if (!on) return player.pause();
+    try { if (!player.src) await made; if (want) await player.play(); } catch (e) { if (e.name !== 'AbortError') { want = false; show(false); } }
+  };
+  $('music').onclick = () => music(!want);
+  document.addEventListener('visibilitychange', () => { if (want) document.hidden ? player.pause() : player.play().catch(() => { want = false; show(false); }); });
 }
 
 /* 等字型（最多 2.5 秒）再印刷；晚到的話重印一次 */

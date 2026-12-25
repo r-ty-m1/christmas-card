@@ -17,6 +17,9 @@ h1{margin:0;font-size:32px;line-height:1.1;font-weight:900;color:#8d1220}
 label{display:grid;gap:4px}
 small{font-size:14px;color:#6d4a50}
 input,textarea{width:100%;font:inherit;font-size:17px;color:inherit;background:#fff;border:1.5px solid #b98a90;border-radius:8px;padding:10px 12px;resize:vertical}
+.tick{display:inline-flex;align-items:center;gap:10px;min-height:44px;cursor:pointer}
+.tick input{width:22px;height:22px;margin:0;accent-color:#05452c}
+input:disabled,textarea:disabled{background:#f3e9ea;color:#6d4a50;opacity:1;-webkit-text-fill-color:#6d4a50}
 button,.go{min-height:48px;padding:0 20px;border-radius:24px;border:1.5px solid #8d1220;background:#fff;color:#8d1220;font:inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;text-decoration:none}
 #make{background:#05452c;border-color:#05452c;color:#fff;font-size:18px}
 :focus-visible{outline:3px solid #d99a35;outline-offset:2px}
@@ -32,9 +35,11 @@ button,.go{min-height:48px;padding:0 20px;border-radius:24px;border:1.5px solid 
 <iframe id="view" title="賀卡預覽"></iframe>
 <form id="form" autocomplete="off">
   <h1>寫一張聖誕賀卡</h1>
-  <label for="to"><span>收件人</span><input id="to" placeholder="例如：給 親愛的媽媽"></label>
+  <div class="field"><label for="to"><span>收件人</span><input id="to" placeholder="例如：給 親愛的媽媽"></label>
+    <label class="tick" for="noto"><input id="noto" type="checkbox">不填收件人</label></div>
   <label for="title"><span>標題 <small>最多 6 個字</small></span><input id="title"></label>
-  <label for="lines"><span>祝福語 <small>最多 3 行，每行 14 個字</small></span><textarea id="lines" rows="3"></textarea></label>
+  <div class="field"><label for="lines"><span>祝福語 <small>最多 3 行，每行 14 個字</small></span><textarea id="lines" rows="3"></textarea></label>
+    <label class="tick" for="preset"><input id="preset" type="checkbox">使用預設祝福語</label></div>
   <label for="from"><span>署名</span><input id="from" placeholder="例如：小明 敬上"></label>
   <button id="make" type="submit">產生專屬連結</button>
   <div id="out" hidden>
@@ -49,11 +54,21 @@ button,.go{min-height:48px;padding:0 20px;border-radius:24px;border:1.5px solid 
 <script>
 {
 const $ = id => document.getElementById(id), KEY = 'xmas-card-draft', L = CardLink.limits;
+const PRESET = CardLink.blank.lines.join('\n');
 let draft = CardLink.decode(location.hash);
-if (!draft) try { draft = JSON.parse(localStorage.getItem(KEY)); } catch { }
-draft = CardLink.clean(draft || CardLink.blank);
-for (const k of ['to', 'title', 'from']) $(k).value = draft[k];
-$('lines').value = draft.lines.join('\n');
+if (draft) draft.noto = !draft.to;                       // 從既有連結帶入
+else try { draft = JSON.parse(localStorage.getItem(KEY)); } catch { }
+draft = { ...CardLink.blank, ...draft };
+const mine = { to: String(draft.to), lines: [].concat(draft.lines).join('\n') };   // 自己寫的內容，取消勾選時還原
+$('title').value = draft.title; $('from').value = draft.from;
+$('noto').checked = !!draft.noto; $('preset').checked = draft.preset ?? mine.lines === PRESET;
+if (mine.lines === PRESET) mine.lines = '';
+const sync = () => {
+  const no = $('noto').checked, pre = $('preset').checked;
+  $('to').disabled = no; $('to').value = no ? '' : mine.to;
+  $('lines').disabled = pre; $('lines').value = pre ? PRESET : mine.lines;
+};
+sync();
 const read = () => ({ to: $('to').value, title: $('title').value, from: $('from').value, lines: $('lines').value.split('\n') });
 const over = () => {
   const c = read(), n = s => [...s.trim()].length, ls = c.lines.filter(s => s.trim());
@@ -65,20 +80,24 @@ const over = () => {
   return '';
 };
 const url = page => new URL(page, location.href.split(/[?#]/)[0]).href;
-$('view').src = url('index.html') + '?preview' + CardLink.encode(draft);
+$('view').src = url('index.html') + '?preview' + CardLink.encode(read());
 let wait;
 $('form').addEventListener('input', e => {
-  if (e.target.id === 'link') return;
+  const id = e.target.id; if (id === 'link') return;
+  if (id === 'to' || id === 'lines') mine[id] = e.target.value;
+  if (id === 'noto' || id === 'preset') { sync(); const f = $(id === 'noto' ? 'to' : 'lines'); if (!f.disabled) f.focus(); }
   const stale = !$('out').hidden; $('out').hidden = true;
   $('say').textContent = over() || (stale ? '內容改過了，請重新產生連結' : '');
   clearTimeout(wait); wait = setTimeout(() => {
-    try { localStorage.setItem(KEY, JSON.stringify(read())); } catch { }
+    try { localStorage.setItem(KEY, JSON.stringify({ ...read(), to: mine.to, lines: mine.lines.split('\n'), noto: $('noto').checked, preset: $('preset').checked })); } catch { }
     $('view').contentWindow.location.replace(url('index.html') + '?preview' + CardLink.encode(read()));
   }, 450);
 });
 $('form').addEventListener('submit', e => {
   e.preventDefault(); const bad = over();
   if (bad) { $('say').textContent = bad + '，請先縮短'; return; }
+  if (!$('noto').checked && !$('to').value.trim()) { $('say').textContent = '請填收件人，或勾選「不填收件人」'; $('to').focus(); return; }
+  if (!$('lines').value.trim()) { $('say').textContent = '請寫祝福語，或勾選「使用預設祝福語」'; $('lines').focus(); return; }
   $('link').value = $('go').href = url('./') + CardLink.encode(read());
   $('out').hidden = false; $('say').textContent = '連結產生好了'; $('share').hidden = !navigator.share;
   $('out').scrollIntoView({ block: 'nearest' });
